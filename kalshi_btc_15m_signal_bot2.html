@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827"><title>BTC 15m Kalshi Signal Bot</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#141f30;--muted:#9aabc0;--line:#26364b;--green:#35d39a;--red:#ff6b75;--gold:#f5c56b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f3f6fb;font:15px system-ui,-apple-system,sans-serif;padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom)}
+main{max-width:760px;margin:auto;padding:18px 0 36px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px}h1{font-size:21px;margin:0}.sub{color:var(--muted);font-size:12px;margin-top:5px}
+.pill{border:1px solid var(--line);border-radius:30px;padding:7px 10px;color:var(--gold);font-size:12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;min-width:0}.wide{grid-column:1/-1}.label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}.value{font-size:25px;font-weight:750;margin-top:5px}.small{font-size:12px;color:var(--muted);margin-top:5px}
+.signal{font-size:24px;font-weight:850;margin:8px 0}.up{color:var(--green)}.down{color:var(--red)}.wait{color:var(--gold)}
+button{border:0;border-radius:12px;padding:13px 15px;font-weight:750;font-size:14px;background:#e9eef7;color:#101827;cursor:pointer}button.secondary{background:#26364b;color:#f3f6fb}button:disabled{opacity:.45}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.row{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}.row:last-child{border:0}
+input{width:80px;background:#0b1220;color:white;border:1px solid var(--line);border-radius:8px;padding:7px}
+.note{font-size:12px;line-height:1.5;color:var(--muted)}.log{max-height:230px;overflow:auto;font-size:12px;color:var(--muted)}.log div{padding:7px 0;border-bottom:1px solid var(--line)}
+footer{margin-top:16px;color:var(--muted);font-size:11px;line-height:1.5}
+@media(max-width:390px){.value{font-size:21px}.grid{gap:8px}.card{padding:12px}}
+</style></head>
+<body><main>
+<div class="top"><div><h1>₿ BTC 15-Min Signal Bot</h1><div class="sub">Kalshi market monitor · paper trading only</div></div><div class="pill" id="status">Connecting…</div></div>
+<div class="grid">
+ <section class="card"><div class="label">Bitcoin spot</div><div class="value" id="btc">—</div><div class="small" id="btcMove">Waiting for feed</div></section>
+ <section class="card"><div class="label">15-minute contract</div><div class="value" id="market">—</div><div class="small" id="countdown">Waiting for market</div></section>
+ <section class="card wide"><div class="label">Current signal</div><div class="signal wait" id="signal">WAIT · NO TRADE</div><div class="small" id="reason">Collecting live data before evaluating an entry.</div><div class="actions"><button id="paperBtn" disabled>Paper buy $10</button><button class="secondary" id="refreshBtn">Refresh now</button></div></section>
+ <section class="card"><div class="label">Paper balance</div><div class="value" id="balance">$100.00</div><div class="small" id="pnl">Realized P/L: $0.00</div></section>
+ <section class="card"><div class="label">Today's risk cap</div><div class="value">$10.00</div><div class="small" id="risk">Remaining loss allowance: $10.00</div></section>
+ <section class="card wide"><div class="label">Signal checks</div>
+  <div class="row"><span>1m trend (EMA 5 / EMA 13)</span><b id="trend">—</b></div>
+  <div class="row"><span>3m momentum</span><b id="momentum">—</b></div>
+  <div class="row"><span>RSI (14)</span><b id="rsi">—</b></div>
+  <div class="row"><span>Kalshi entry ask</span><b id="ask">—</b></div>
+  <div class="row"><span>Market strike / target</span><b id="strike">—</b></div>
+ </section>
+ <section class="card wide"><div class="label">Paper trade</div><div id="position" class="note">No open paper position.</div><div class="actions"><button class="secondary" id="settleBtn" disabled>Check settlement</button><button class="secondary" id="resetBtn">Reset paper account</button></div></section>
+ <section class="card wide"><div class="label">Activity log</div><div class="log" id="log">Bot started in paper mode. No real orders can be sent.</div></section>
+</div>
+<footer>Heuristic signals are not calibrated probabilities or financial advice. Public feeds can be delayed or unavailable. No trade is recommended unless trend, momentum, RSI and quote filters agree. Paper entries assume the displayed ask and ignore fees/slippage unless noted. This page stores paper results only in this browser. Never enter Kalshi API secrets here.</footer>
+</main>
+<script>
+const K='https://external-api.kalshi.com/trade-api/v2';
+const C='https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60';
+let market=null, candles=[], spot=null, signal=null, ask=null, side=null, position=null;
+let balance=100, realized=0, dayLoss=0, lastSignalKey='', lastRefresh=0;
+const $=id=>document.getElementById(id), fmt=n=>'$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+function log(s){const el=$('log'),d=document.createElement('div');d.textContent=new Date().toLocaleTimeString()+' · '+s;el.prepend(d)}
+function ema(vals,p){if(vals.length<p)return null;let a=2/(p+1),v=vals.slice(0,p).reduce((x,y)=>x+y,0)/p;for(let x of vals.slice(p))v=x*a+v*(1-a);return v}
+function rsi(vals,p=14){if(vals.length<=p)return null;let g=0,l=0;for(let i=vals.length-p;i<vals.length;i++){let d=vals[i]-vals[i-1];if(d>0)g+=d;else l-=d}if(l===0)return 100;return 100-100/(1+g/l)}
+function money(v){return v==null?'—':(v*100).toFixed(1)+'¢'}
+async function getJSON(url){let r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status+' from data feed');return r.json()}
+async function load(){
+ $('status').textContent='Updating…';$('paperBtn').disabled=true;signal=null;side=null;ask=null;
+ try{
+  const [m,c]=await Promise.all([getJSON(K+'/markets?series_ticker=KXBTC15M&status=open&limit=20'),getJSON(C)]);
+  const now=Date.now();
+  const ms=(m.markets||[]).filter(x=>x.close_time&&new Date(x.close_time).getTime()>now).sort((a,b)=>new Date(a.close_time)-new Date(b.close_time));
+  market=ms[0]||null;
+  candles=(c||[]).map(x=>({t:x[0],low:x[1],high:x[2],open:x[3],close:x[4],vol:x[5]})).sort((a,b)=>a.t-b.t);
+  if(!candles.length)throw Error('No BTC candles returned');
+  spot=candles[candles.length-1].close;
+  render();$('status').textContent='Live data loaded';lastRefresh=now;
+ }catch(e){$('status').textContent='Feed unavailable';$('reason').textContent=e.message+' · Try Refresh. No signal generated.';log('Feed error: '+e.message);$('paperBtn').disabled=true}
+}
+function render(){
+ $('btc').textContent=fmt(spot);
+ const vals=candles.map(x=>x.close), e5=ema(vals.slice(-30),5),e13=ema(vals.slice(-30),13),rr=rsi(vals,14);
+ const mom=vals.length>=4?(vals.at(-1)/vals.at(-4)-1)*100:null;
+ $('btcMove').textContent=mom==null?'Not enough candles':(mom>=0?'+':'')+mom.toFixed(3)+'% over 3 minutes';
+ $('trend').textContent=e5&&e13?(e5>e13?'Bullish':'Bearish'):'Insufficient data';
+ $('momentum').textContent=mom==null?'—':(mom>=0?'+':'')+mom.toFixed(3)+'%';
+ $('rsi').textContent=rr==null?'—':rr.toFixed(1);
+ if(market){
+  $('market').textContent=market.ticker||'Open BTC market';
+  let secs=Math.max(0,Math.floor((new Date(market.close_time)-Date.now())/1000));
+  $('countdown').textContent=Math.floor(secs/60)+'m '+(secs%60)+'s remaining';
+  const strike=Number(market.floor_strike||market.strike_price||0);
+  $('strike').textContent=strike?fmt(strike):'Not published';
+  const yesAsk=market.yes_ask_dollars!=null?Number(market.yes_ask_dollars):null;
+  const noAsk=market.no_ask_dollars!=null?Number(market.no_ask_dollars):null;
+  const yBid=market.yes_bid_dollars!=null?Number(market.yes_bid_dollars):null;
+  const nBid=market.no_bid_dollars!=null?Number(market.no_bid_dollars):null;
+  const ya=yesAsk??(nBid!=null?1-nBid:null), na=noAsk??(yBid!=null?1-yBid:null);
+  $('ask').textContent='UP '+money(ya)+' / DOWN '+money(na);
+  // Only take a side when independent short-term indicators align; avoid overbought/oversold extremes.
+  let s=null,why='No aligned setup. Stay patient.';
+  if(e5&&e13&&mom!=null&&rr!=null){
+   if(e5>e13&&mom>0.025&&rr>=52&&rr<=72){s='UP';ask=ya;why='Bullish EMA alignment + positive 3m momentum + RSI confirmation.'}
+   else if(e5<e13&&mom< -0.025&&rr>=28&&rr<=48){s='DOWN';ask=na;why='Bearish EMA alignment + negative 3m momentum + RSI confirmation.'}
+   else why='Indicators do not agree or momentum is too weak. No trade.';
+  }
+  const validAsk=ask!=null&&ask>=0.10&&ask<=0.75;
+  if(s&&validAsk&&secs>45&&dayLoss<10&&!position){signal=s;side=s}
+  else {signal=null;side=null;if(s&&!validAsk)why='Signal rejected: contract ask is missing or outside 10¢–75¢.';if(secs<=45)why='Too close to market close. No new entries.';if(dayLoss>=10)why='Daily paper loss limit reached. Trading paused.';if(position)why='One paper position is already open. Wait for settlement.'}
+  $('signal').textContent=signal?'BUY '+signal:'WAIT · NO TRADE';
+  $('signal').className='signal '+(signal==='UP'?'up':signal==='DOWN'?'down':'wait');
+  $('reason').textContent=why+(signal?' Entry ask '+money(ask)+'.':'');
+  $('paperBtn').disabled=!signal||!!position||balance<10||dayLoss>=10;
+ }else{
+  $('market').textContent='No open market';$('countdown').textContent='Check again shortly';$('signal').textContent='WAIT · NO TRADE';$('reason').textContent='No currently open KXBTC15M market found.';
+ }
+ $('balance').textContent=fmt(balance);$('pnl').textContent='Realized P/L: '+(realized>=0?'+':'')+fmt(realized);
+ $('risk').textContent='Remaining loss allowance: '+fmt(Math.max(0,10-dayLoss));
+ $('position').textContent=position?`${position.side} · $${position.stake.toFixed(2)} stake · ${position.contracts.toFixed(2)} contracts · entry ${money(position.price)} · ${position.ticker}`:'No open paper position.';
+ $('settleBtn').disabled=!position;
+}
+function paperBuy(){
+ if(!signal||!market||!ask||position||balance<10||dayLoss>=10)return;
+ const stake=10, contracts=stake/ask;
+ position={side:signal,stake,price:ask,contracts,ticker:market.ticker,close:market.close_time};
+ balance-=stake;
+ log(`PAPER BUY ${signal} · $10 at ${money(ask)} · ${market.ticker}`);
+ signal=null;render();
+}
+async function settle(){
+ if(!position)return;
+ try{
+  const d=await getJSON(K+'/markets/'+encodeURIComponent(position.ticker));
+  const m=d.market||d;
+  if(m.status!=='settled'&&!m.result){log('Market not settled yet.');return}
+  const result=String(m.result||'').toLowerCase();
+  const won=(position.side==='UP'&&(result==='yes'||result==='up'))||(position.side==='DOWN'&&(result==='no'||result==='down'));
+  const payout=won?position.contracts:0;
+  const pnl=payout-position.stake;
+  balance+=payout;realized+=pnl;if(pnl<0)dayLoss+=-pnl;
+  log(`SETTLED ${position.side}: ${won?'WIN':'LOSS'} · P/L ${pnl>=0?'+':''}${fmt(pnl)} (fees not included)`);
+  position=null;render();
+ }catch(e){log('Settlement check failed: '+e.message)}
+}
+$('paperBtn').addEventListener('click',paperBuy);$('refreshBtn').addEventListener('click',load);$('settleBtn').addEventListener('click',settle);
+$('resetBtn').addEventListener('click',()=>{if(confirm('Reset paper balance, P/L and open paper position?')){balance=100;realized=0;dayLoss=0;position=null;log('Paper account reset.');render()}});
+load();setInterval(load,15000);setInterval(()=>{if(market)render()},1000);
+</script></body></html>
